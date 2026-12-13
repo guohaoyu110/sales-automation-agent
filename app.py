@@ -6,6 +6,7 @@ Streamlit主界面 - 汽车改装零件销售业务自动化Agent系统（修复
 
 import streamlit as st
 import time
+import json
 from datetime import datetime
 import sys
 import os
@@ -181,6 +182,7 @@ def run_scenario(scenario_key, inquiry_text):
         start_time = time.time()
         result = process_inquiry(inquiry_text)
         processing_time = time.time() - start_time
+        result["processing_time"] = processing_time
         
         st.session_state.current_result = {
             "scenario": scenario_key,
@@ -211,6 +213,31 @@ def run_demo_complete_inquiry(scenario_key):
         run_scenario(scenario_key, inquiry_text)
         return True
     return False
+
+EVAL_REPORT_PATH = os.path.join(project_root, "eval", "eval_report.json")
+
+def show_eval_report():
+    """侧边栏：离线评测报告（由 eval_agent.py 真实运行Agent生成）"""
+    with st.expander("📊 查看离线评测报告 (Eval Set)", expanded=False):
+        if not os.path.exists(EVAL_REPORT_PATH):
+            st.info("暂无评测报告。在项目目录运行 `python eval_agent.py` 生成。")
+            return
+        with open(EVAL_REPORT_PATH, encoding="utf-8") as f:
+            report = json.load(f)
+        n = report["total"]
+        st.markdown(f"**{n} 条典型询盘回归测试**（真实运行Agent，{report['generated_at']}）")
+        st.metric("路由准确率", f"{report['route_accuracy']:.1%}", help="目标 ≥90%")
+        st.caption(f"{report['route_correct']}/{n} 条路由与需求文档的期望一致")
+        st.metric("Schema 解析成功率", f"{report['schema_success_rate']:.1%}", help="目标 100%")
+        st.caption(f"{report['schema_ok']}/{n} 条成功提取为结构化参数")
+        st.metric("平均处理耗时", f"{report['avg_seconds']:.2f}s", help="目标 <10秒")
+        st.caption(f"最长 {report['max_seconds']:.2f}s")
+        route_names = {"normal_quote": "报价", "ask_followup": "追问", "tech_review": "技师复核", "human_approval": "经理审批"}
+        lines = [
+            f"{'✅' if c['route_correct'] else '❌'} #{c['id']} {c['category']}：{route_names.get(c['actual'], c['actual'])}"
+            for c in report["cases"]
+        ]
+        st.markdown("  \n".join(lines))
 
 def clear_history():
     """清除执行历史"""
@@ -243,6 +270,8 @@ with st.sidebar:
             run_scenario("自定义测试", custom_inquiry.strip())
         else:
             st.warning("请输入询盘内容")
+
+    show_eval_report()
     
     st.markdown("---")
     st.header("⚙️ 系统控制")

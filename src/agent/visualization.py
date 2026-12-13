@@ -385,7 +385,8 @@ class ExecutionVisualizer:
         """
         st.subheader("📊 性能指标")
         
-        cols = st.columns(4)
+        # 路由决策已在上方的大卡片显示，这里只放3个指标，避免窄列截断文字
+        cols = st.columns(3)
         
         with cols[0]:
             # 执行步骤数
@@ -394,20 +395,18 @@ class ExecutionVisualizer:
             st.metric("执行步骤", step_count)
         
         with cols[1]:
-            # 路由决策
-            route_decision = result.get("route_decision", "unknown")
-            st.metric("路由决策", route_decision)
+            # 置信度评分：知识查询没执行时（如参数缺失直接追问）confidence_score 只是初始值，不显示
+            if result.get("matched_parts"):
+                confidence_score = result.get("confidence_score", 0.0)
+                st.metric("匹配置信度", f"{confidence_score*100:.1f}%")
+            else:
+                st.metric("匹配置信度", "—", help="参数不完整，未进行零件匹配")
         
         with cols[2]:
-            # 置信度评分
-            confidence_score = result.get("confidence_score", 0.0)
-            st.metric("置信度", f"{confidence_score*100:.1f}%")
-        
-        with cols[3]:
             # 处理时间（如果有）
             if "processing_time" in result:
                 processing_time = result["processing_time"]
-                st.metric("处理时间", f"{processing_time:.2f}s")
+                st.metric("处理耗时", f"{processing_time:.2f}s")
             else:
                 st.metric("状态", "完成")
         

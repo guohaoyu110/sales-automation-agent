@@ -83,7 +83,7 @@ class BusinessOutputDisplay:
             self._create_output_header(style, route_decision)
             
             # 显示原始询盘
-            self._display_original_inquiry(inquiry)
+            self._display_original_inquiry(inquiry, result)
             
             # 显示业务输出
             display_func = self.output_templates[route_decision]
@@ -127,21 +127,27 @@ class BusinessOutputDisplay:
             unsafe_allow_html=True
         )
     
-    def _display_original_inquiry(self, inquiry: str):
-        """显示原始询盘"""
+    MANUAL_MINUTES = 20  # 人工处理一单询盘约20分钟（requirements.md 背景）
+
+    def _display_original_inquiry(self, inquiry: str, result: Dict[str, Any] = None):
+        """显示原始询盘，下方给出对业务有意义的指标"""
+        result = result or {}
         with st.expander("💬 原始客户询盘", expanded=True):
-            st.markdown(f"**客户输入**:")
-            st.info(f"`{inquiry}`")
-            
-            # 分析询盘长度和复杂度
-            word_count = len(inquiry.split())
-            char_count = len(inquiry)
-            
+            st.info(inquiry)
+
+            seconds = result.get("processing_time", 0.0)
+            saved = max(self.MANUAL_MINUTES - seconds / 60, 0)
+
+            missing = result.get("missing_fields") or []
+            params = result.get("extracted_params")
+            required = 3 + (1 if params is not None and params.part_type == "exhaust" else 0)
+            completeness = 1.0 if result.get("is_repurchase") else max(required - len(missing), 0) / required
+
             col1, col2 = st.columns(2)
-            with col1:
-                st.metric("字数", word_count)
-            with col2:
-                st.metric("字符数", char_count)
+            col1.metric("⏱️ 预计节省人工耗时", f"~{saved:.0f} 分钟",
+                        help=f"按人工处理一单约{self.MANUAL_MINUTES}分钟估算，减去本次Agent处理耗时")
+            col2.metric("🧩 提取参数完整度", f"{completeness:.0%}",
+                        help="关键参数：品牌、型号、零件类型（排气系统另需发动机型号）；老客户复购按历史订单视为完整")
     
     def _create_quote_display(self, final_output: str, result: Dict[str, Any], style: Dict[str, Any]):
         """创建报价单展示（标准报价 / 多SKU报价 / 老客户复购报价）"""

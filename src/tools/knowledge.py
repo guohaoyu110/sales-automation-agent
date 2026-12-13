@@ -28,8 +28,15 @@ class KnowledgeTool(BaseTool):
     
     def _load_data(self):
         """加载知识库数据"""
-        if self._data is not None:
+        # 文件修改后自动重新加载：应用进程长期运行（本地或Streamlit Cloud），
+        # 只在首次加载会导致改了 mock_data 也一直显示旧数据
+        try:
+            mtime = os.path.getmtime(self.data_path)
+        except OSError:
+            mtime = None
+        if self._data is not None and mtime == getattr(self, "_data_mtime", None):
             return
+        self._data_mtime = mtime
         
         try:
             with open(self.data_path, 'r', encoding='utf-8') as f:

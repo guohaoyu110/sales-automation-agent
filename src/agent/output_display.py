@@ -6,12 +6,8 @@
 import streamlit as st
 from typing import Dict, Any, Optional
 from src.agent.state import RouteDecision
-try:
-    import pyperclip
-    HAS_PYPERCLIP = True
-except ImportError:
-    HAS_PYPERCLIP = False
-    print("⚠️  pyperclip未安装，复制功能将受限")
+from src.agent.plain_text import markdown_to_plain_text
+from src.agent.professional_output import professional_output
 import json
 from datetime import datetime
 import re
@@ -272,84 +268,61 @@ class BusinessOutputDisplay:
         
         return content
     
+    COPY_LABELS = {
+        RouteDecision.NORMAL_QUOTE: ("报价单", "quote"),
+        RouteDecision.ASK_FOLLOWUP: ("追问话术", "followup"),
+        RouteDecision.TECH_REVIEW: ("技师复核工单", "tech_review"),
+        RouteDecision.HUMAN_APPROVAL: ("审批单", "approval"),
+    }
+
     def _add_interactive_features(self, final_output: str, result: Dict[str, Any], route_decision: str):
-        """添加交互功能"""
-        st.subheader("🔧 输出工具")
-        
-        # 创建工具按钮
+        """一键复制与导出。
+        复制使用 st.code 自带的复制按钮（浏览器端剪贴板），部署到服务器后同样可用；
+        pyperclip 只能写服务器自己的剪贴板，用户拿不到，所以不用。"""
+        doc_name, file_key = self.COPY_LABELS.get(route_decision, ("业务输出", "output"))
+        plain = markdown_to_plain_text(final_output)
+
+        st.subheader("📋 一键复制")
+        st.caption("鼠标移到文本框上，点击右上角的复制图标即可复制全部内容。")
+
+        tab_names = [f"{doc_name}（纯文本，可直接粘贴到邮件/微信）"]
+        if route_decision == RouteDecision.TECH_REVIEW:
+            tab_names.append("给客户的临时回复")
+        tab_names.append("Markdown原文")
+        tabs = st.tabs(tab_names)
+
+        with tabs[0]:
+            st.code(plain, language=None)
+        if route_decision == RouteDecision.TECH_REVIEW:
+            with tabs[1]:
+                st.code(professional_output.tech_review_customer_reply(result), language=None)
+        with tabs[-1]:
+            st.code(final_output, language="markdown")
+
+        # 下载：直接用 download_button，一次点击即可下载
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        export_data = {
+            "timestamp": datetime.now().isoformat(),
+            "route_decision": route_decision,
+            "inquiry": result.get("inquiry_text", ""),
+            "extracted_params": result.get("extracted_params"),
+            "confidence_score": result.get("confidence_score", 0.0),
+            "price_calculation": result.get("price_calculation"),
+            "line_items": result.get("line_items"),
+            "output_markdown": final_output,
+        }
+        json_data = json.dumps(
+            export_data, ensure_ascii=False, indent=2,
+            default=lambda o: o.model_dump() if hasattr(o, "model_dump") else str(o),
+        )
         col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            if st.button("📋 复制到剪贴板", use_container_width=True):
-                if HAS_PYPERCLIP:
-                    try:
-                        pyperclip.copy(final_output)
-                        st.success("✅ 已复制到剪贴板")
-                    except:
-                        st.warning("⚠️ 复制失败，请手动复制")
-                else:
-                    # 提供手动复制选项
-                    st.code(final_output, language="text")
-                    st.info("📝 请手动选择并复制上方文本")
-        
-        with col2:
-            if st.button("💾 保存为文件", use_container_width=True):
-                # 生成文件名
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename = f"{route_decision}_{timestamp}.txt"
-                
-                # 提供下载
-                st.download_button(
-                    label="点击下载",
-                    data=final_output,
-                    file_name=filename,
-                    mime="text/plain",
-                    use_container_width=True
-                )
-        
-        with col3:
-            if st.button("📊 导出JSON", use_container_width=True):
-                # 创建JSON数据
-                export_data = {
-                    "timestamp": datetime.now().isoformat(),
-                    "route_decision": route_decision,
-                    "output": final_output,
-                    "metadata": {
-                        "inquiry": result.get("inquiry_text", ""),
-                        "extracted_params": result.get("extracted_params", {}),
-                        "confidence_score": result.get("confidence_score", 0.0),
-                        "processing_time": result.get("processing_time", 0.0)
-                    }
-                }
-                
-                # 提供JSON下载
-                json_data = json.dumps(export_data, ensure_ascii=False, indent=2)
-                st.download_button(
-                    label="下载JSON",
-                    data=json_data,
-                    file_name=f"{route_decision}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
-                    mime="application/json",
-                    use_container_width=True
-                )
-        
-        # 显示原始代码（可折叠）
-        with st.expander("📝 查看原始输出代码", expanded=False):
-            language = "markdown" if route_decision == RouteDecision.NORMAL_QUOTE else "text"
-            st.code(final_output, language=language)
-            
-            # 显示字符统计
-            char_count = len(final_output)
-            line_count = len(final_output.split('\n'))
-            word_count = len(final_output.split())
-            
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                st.metric("字符数", char_count)
-            with col2:
-                st.metric("行数", line_count)
-            with col3:
-                st.metric("单词数", word_count)
-    
+        col1.download_button("⬇️ 下载纯文本 .txt", plain, f"{file_key}_{stamp}.txt", "text/plain",
+                             use_container_width=True, key=f"dl_txt_{file_key}")
+        col2.download_button("⬇️ 下载 Markdown .md", final_output, f"{file_key}_{stamp}.md", "text/markdown",
+                             use_container_width=True, key=f"dl_md_{file_key}")
+        col3.download_button("⬇️ 下载 JSON", json_data, f"{file_key}_{stamp}.json", "application/json",
+                             use_container_width=True, key=f"dl_json_{file_key}")
+
     def _display_business_details(self, result: Dict[str, Any]):
         """显示业务详情"""
         with st.expander("📊 业务详情", expanded=True):

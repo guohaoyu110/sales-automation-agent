@@ -1,6 +1,7 @@
 """
 专业业务输出生成器
-生成类似正规公司的专业报价单、工单、审批单（Markdown格式，Streamlit直接渲染）
+生成正规格式的报价单、技师复核工单、审批单、追问话术（Markdown，Streamlit直接渲染；
+复制用的纯文本由 plain_text.markdown_to_plain_text 从同一份Markdown转换，内容只维护一份）
 """
 
 from datetime import datetime, timedelta
@@ -9,19 +10,19 @@ from src.agent.state import AgentState, VehicleParams, RouteDecision
 
 
 TIER_DISPLAY = {"new": "新客户", "regular": "老客户", "vip": "VIP客户"}
-STOCK_DISPLAY = {"in_stock": "✅ 现货", "low_stock": "⚠️ 库存紧张", "out_of_stock": "❌ 需调货"}
-SHIPPING_DISPLAY = {"pending": "待发货", "in_transit": "🚚 运输中", "delivered": "✅ 已签收", "returned": "已退回"}
+STOCK_DISPLAY = {"in_stock": "现货", "low_stock": "库存紧张", "out_of_stock": "需调货"}
+SHIPPING_DISPLAY = {"pending": "待发货", "in_transit": "运输中", "delivered": "已签收", "returned": "已退回"}
 PART_TYPE_DISPLAY = {
     "body_panels": "车身面板", "exhaust": "排气系统", "brake": "刹车改装套件",
     "suspension": "4寸升高悬挂套件", "radiator": "散热器",
 }
 
-# 技师复核清单（按零件类别）
+# 技师复核检查项（按零件类别）
 TECH_CHECKLIST = {
     "radiator": [
         "进出水口位置和管径是否与换装后的发动机匹配",
         "散热器芯体尺寸是否适配原车安装位和风扇护罩",
-        "散热容量是否满足换装发动机（如V8）的散热需求",
+        "散热容量是否满足换装发动机的散热需求",
         "是否需要定制支架、转接水管或电子风扇",
     ],
     "exhaust": [
@@ -36,6 +37,8 @@ DEFAULT_CHECKLIST = [
     "是否需要定制转接件或额外配件",
 ]
 
+BLANK = "＿＿＿＿＿＿＿＿"
+
 
 def _money(value: float) -> str:
     return f"${value:,.2f}"
@@ -46,12 +49,24 @@ class ProfessionalOutputGenerator:
     
     def __init__(self):
         self.company_name = "RESTOMOD汽车改装零件有限公司"
+        self.company_name_en = "RESTOMOD Auto Restoration Parts Co., Ltd."
         self.company_address = "上海市浦东新区张江高科技园区 创新路888号"
         self.company_phone = "+86 21 8888 8888"
         self.company_email = "sales@restomod-parts.com"
         self.company_website = "www.restomod-parts.com"
+        self.sales_rep = "张经理"
+        self.tech_lead = "王技师"
     
     # ------------------------------------------------------------------ 公共片段
+    def _letterhead(self, department: str = "") -> str:
+        name = f"{self.company_name}{' · ' + department if department else ''}"
+        return (
+            f"### {name}\n"
+            f"{self.company_name_en}  \n"
+            f"{self.company_address} ｜ 电话 {self.company_phone} ｜ {self.company_email} ｜ {self.company_website}\n\n"
+            "---\n"
+        )
+    
     def _vehicle_text(self, params: VehicleParams) -> str:
         parts = [params.make.upper(), params.model.upper().replace("_", " ")]
         if params.year and params.year != 2000:
@@ -59,32 +74,6 @@ class ProfessionalOutputGenerator:
         if params.engine:
             parts.append(f"（{params.engine}）")
         return " ".join(parts)
-    
-    def _customer_section(self, customer: Dict[str, Any]) -> str:
-        tier = customer.get("tier", "new")
-        return (
-            "### 客户信息\n"
-            f"- **客户名称**: {customer.get('name', '新客户')}\n"
-            f"- **客户编号**: {customer.get('account_id') or '新客户（未建档）'}\n"
-            f"- **客户等级**: {TIER_DISPLAY.get(tier, tier)}\n"
-        )
-    
-    def _footer(self) -> str:
-        return (
-            "---\n\n"
-            "### 付款与服务条款\n"
-            "1. **付款方式**: 电汇/TT，货币为美元(USD)\n"
-            "2. **付款期限**: 确认订单后30天内\n"
-            "3. **质保**: 12个月质量保证，提供安装技术支持\n"
-            "4. **说明**: 价格不含关税和本地税费\n\n"
-            "### 联系方式\n"
-            f"**{self.company_name}**  \n"
-            f"📍 {self.company_address}  \n"
-            f"📞 {self.company_phone} ｜ 📧 {self.company_email} ｜ 🌐 {self.company_website}\n\n"
-            "**销售代表**: 张经理 ｜ **技术支持**: 李工程师\n\n"
-            "---\n"
-            "*本报价单由RESTOMOD销售自动化系统生成，如有疑问请联系销售团队。*\n"
-        )
     
     # ------------------------------------------------------------------ 报价单（场景1/5/6）
     def generate_quote(self, state: AgentState) -> str:
@@ -98,139 +87,167 @@ class ProfessionalOutputGenerator:
         repurchase = state.get("is_repurchase", False)
         
         now = datetime.now()
-        prefix = "RQ" if repurchase else "QT"
-        title = "快速复购报价单" if repurchase else "正式报价单"
-        
+        number = f"{'RQ' if repurchase else 'QT'}-{now.strftime('%Y%m%d-%H%M')}"
+        title = "复 购 报 价 单　REORDER QUOTATION" if repurchase else "报 价 单　QUOTATION"
         sections = [
-            f"# 🚗 {self.company_name}\n## {title}\n\n"
-            f"**报价单号**: {prefix}-{now.strftime('%Y%m%d%H%M')}  \n"
-            f"**报价日期**: {now.strftime('%Y年%m月%d日')}  \n"
-            f"**有效期至**: {(now + timedelta(days=30)).strftime('%Y年%m月%d日')}\n\n---\n",
-            self._customer_section(customer),
+            self._letterhead(),
+            f"## {title}\n\n"
+            "| 报价单号 | 报价日期 | 有效期至 | 币种 |\n|---|---|---|---|\n"
+            f"| {number} | {now.strftime('%Y-%m-%d')} | {(now + timedelta(days=30)).strftime('%Y-%m-%d')} | 美元 USD |\n",
         ]
         
+        n = 1
+        sections.append(f"#### {self._cn_num(n)}、客户信息\n" + self._customer_table(customer, params, state, repurchase))
         if repurchase:
-            sections.append(self._history_section(customer))
-        else:
-            part_names = "、".join(PART_TYPE_DISPLAY.get(p, p) for p in (state.get("part_types") or [params.part_type]))
-            sections.append(
-                "### 询盘摘要\n"
-                f"- **车辆**: {self._vehicle_text(params)}\n"
-                f"- **需求零件**: {part_names}\n"
-                f"- **需求数量**: 每项 {params.quantity} 套\n"
-            )
+            n += 1
+            sections.append(f"#### {self._cn_num(n)}、历史采购与上一单物流\n" + self._history_table(customer))
         
-        sections.append(self._line_items_section(items))
+        n += 1
+        sections.append(f"#### {self._cn_num(n)}、报价明细\n" + self._line_items_table(items, price))
+        
+        n += 1
+        sections.append(f"#### {self._cn_num(n)}、价格汇总\n" + self._price_summary_table(items, price))
         
         if prerequisites:
-            sections.append(self._prerequisites_section(prerequisites, items))
+            n += 1
+            sections.append(f"#### {self._cn_num(n)}、安装前置条件（重要）\n" + self._prerequisites_block(prerequisites, items))
         
         optional = [i for i in items if i.get("optional") and i.get("priced")]
         if optional:
+            n += 1
             rows = "".join(
                 f"| {i['part_number']} | {i['description']} | {_money(i['unit_price'])} | {i['reason']} |\n"
                 for i in optional
             )
             sections.append(
-                "### 可选推荐配件（未计入报价总额）\n"
-                "| 零件编号 | 描述 | 单价 | 推荐理由 |\n|---|---|---|---|\n" + rows
+                f"#### {self._cn_num(n)}、可选加购（未计入报价总额）\n"
+                "| 零件编号 | 品名及规格 | 单价 | 推荐理由 |\n|---|---|---:|---|\n" + rows
             )
         
-        sections.append(self._price_summary_section(price))
+        n += 1
+        sections.append(f"#### {self._cn_num(n)}、商务条款\n" + self._terms_table(stock))
         
-        lead_time = stock.get("lead_time_days", 0)
         sections.append(
-            "### 库存与交货\n"
-            f"- **库存状态**: {stock.get('status_display', '未知')}\n"
-            f"- **预计发货**: 确认订单后 {lead_time} 个工作日内\n"
-            "- **运输方式**: 标准陆运（含保险）\n"
+            "---\n\n"
+            f"**报价方**：{self.company_name}　经办人：{self.sales_rep}　日期：{now.strftime('%Y-%m-%d')}  \n"
+            f"**客户确认**（签字/盖章）：{BLANK}　日期：{BLANK}\n\n"
+            "*本报价单由RESTOMOD销售自动化系统生成，经销售代表确认后生效。*\n"
         )
-        
-        sections.append(self._footer())
         return "\n".join(sections)
     
-    def _history_section(self, customer: Dict[str, Any]) -> str:
-        summary = customer.get("order_summary") or {}
-        latest = customer.get("latest_order") or {}
-        text = (
-            "### 历史采购摘要\n"
-            f"- **建档日期**: {customer.get('join_date', '-')}\n"
-            f"- **累计订单**: {customer.get('order_count') or summary.get('total_orders', 0)} 笔\n"
-            f"- **累计消费**: {_money(customer.get('total_spent', 0.0))}\n"
-            f"- **最近下单**: {latest.get('date', '-')}\n\n"
-        )
-        if latest:
-            delivered = latest.get("actual_delivery")
-            text += (
-                "### 上一单物流状态\n"
-                "| 项目 | 信息 |\n|---|---|\n"
-                f"| 订单号 | {latest.get('order_id', '-')} |\n"
-                f"| 承运商 | {latest.get('carrier') or '-'} |\n"
-                f"| 物流单号 | **{latest.get('tracking_number') or '-'}** |\n"
-                f"| 运输状态 | {SHIPPING_DISPLAY.get(latest.get('shipping_status'), latest.get('shipping_status', '-'))} |\n"
-                f"| {'实际送达' if delivered else '预计送达'} | {delivered or latest.get('estimated_delivery', '-')} |\n\n"
-                "*本次复购按上一单的SKU和数量报价，客户确认后即可下单。*\n"
-            )
-        return text
+    @staticmethod
+    def _cn_num(n: int) -> str:
+        return "一二三四五六七八九十"[n - 1] if 1 <= n <= 10 else str(n)
     
-    def _line_items_section(self, items: List[Dict[str, Any]]) -> str:
+    def _customer_table(self, customer, params, state, repurchase) -> str:
+        tier = customer.get("tier", "new")
+        tier_text = TIER_DISPLAY.get(tier, tier)
+        multiplier = (state.get("price_calculation") or {}).get("loyalty_multiplier", 1.0)
+        if multiplier < 1.0:
+            tier_text += f"（享等级价 ×{multiplier:.2f}）"
+        rows = [
+            ("客户名称", customer.get("name", "新客户")),
+            ("客户编号", customer.get("account_id") or "新客户（待建档）"),
+            ("客户等级", tier_text),
+        ]
+        if not repurchase:
+            rows.append(("适用车型", self._vehicle_text(params)))
+        rows.append(("销售代表", f"{self.sales_rep} ｜ {self.company_phone} ｜ {self.company_email}"))
+        return "| 项目 | 内容 |\n|---|---|\n" + "".join(f"| {k} | {v} |\n" for k, v in rows)
+    
+    def _history_table(self, customer: Dict[str, Any]) -> str:
+        latest = customer.get("latest_order") or {}
+        delivered = latest.get("actual_delivery")
+        summary = customer.get("order_summary") or {}
+        rows = [
+            ("建档日期", customer.get("join_date", "-")),
+            ("累计订单 / 累计消费",
+             f"{customer.get('order_count') or summary.get('total_orders', 0)} 笔 / {_money(customer.get('total_spent', 0.0))}"),
+            ("上一单号 / 下单日期", f"{latest.get('order_id', '-')} / {latest.get('date', '-')}"),
+            ("承运商 / 物流单号", f"{latest.get('carrier') or '-'} / **{latest.get('tracking_number') or '-'}**"),
+            ("运输状态",
+             f"{SHIPPING_DISPLAY.get(latest.get('shipping_status'), latest.get('shipping_status', '-'))}"
+             f"（{'实际送达' if delivered else '预计送达'} {delivered or latest.get('estimated_delivery', '-')}）"),
+        ]
+        return (
+            "| 项目 | 内容 |\n|---|---|\n" + "".join(f"| {k} | {v} |\n" for k, v in rows)
+            + "\n本次复购按上一单的零件编号和数量报价。\n"
+        )
+    
+    def _line_items_table(self, items: List[Dict[str, Any]], price: Dict[str, Any]) -> str:
         billable = [i for i in items if not i.get("optional")]
         if not billable:
-            return "### 报价明细\n暂无可报价的零件。\n"
+            return "暂无可报价的零件，请联系销售代表。\n"
         rows = ""
         for n, item in enumerate(billable, 1):
-            if not item.get("priced"):
-                rows += f"| {n} | {item['part_number']} | {item.get('description', '')} | - | {item['quantity']} | - | - |\n"
-                continue
-            label = item["description"]
+            name = item.get("description", "")
             if item.get("source") == "必买关联配件":
-                label = f"🔗 {label}（必买关联配件）"
+                name = f"【必配】{name}"
+            if not item.get("priced"):
+                rows += f"| {n} | {item['part_number']} | {name} | {item['quantity']} | - | - | 待确认 |\n"
+                continue
+            original = item["original_total"]
+            discount = (1 - item["final_total"] / original) if original else 0.0
             rows += (
-                f"| {n} | {item['part_number']} | {label} | {_money(item['base_price'])} | "
-                f"{item['quantity']} | {_money(item['final_total'])} | {STOCK_DISPLAY.get(item['stock_status'], '-')} |\n"
+                f"| {n} | {item['part_number']} | {name} | {item['quantity']} | "
+                f"{_money(item['base_price'])} | {f'{discount:.0%}' if discount > 0.0001 else '—'} | "
+                f"{_money(item['final_total'])} |\n"
             )
+        system_total = price.get("system_price", price.get("final_price", 0.0))
+        rows += f"| | | **小计** | | | | **{_money(system_total)}** |\n"
         return (
-            "### 报价明细\n"
-            "| # | 零件编号 | 描述 | 标准单价 | 数量 | 折后小计 | 库存 |\n"
-            "|---|---|---|---|---|---|---|\n" + rows
+            "| 序号 | 零件编号 | 品名及规格 | 数量 | 标准单价 | 折扣 | 金额 |\n"
+            "|---:|---|---|---:|---:|---:|---:|\n" + rows
         )
     
-    def _prerequisites_section(self, prerequisites: List[str], items: List[Dict[str, Any]]) -> str:
-        # 规则库中以"建议"开头的是推荐项，其余是硬性前置条件
+    def _price_summary_table(self, items: List[Dict[str, Any]], price: Dict[str, Any]) -> str:
+        billable = [i for i in items if i.get("priced") and not i.get("optional")]
+        original = price.get("original_price", 0.0)
+        loyalty_saving = sum(i["original_total"] * (1 - i["loyalty_multiplier"]) for i in billable)
+        bulk_saving = sum(
+            i["original_total"] * i["loyalty_multiplier"] * i["bulk_discount_rate"]
+            for i in billable if i.get("bulk_discount_applied")
+        )
+        system_price = price.get("system_price", price.get("final_price", 0.0))
+        final = price.get("final_price", 0.0)
+        
+        rows = f"| 标准价合计 | {_money(original)} |\n"
+        if loyalty_saving > 0.005:
+            rows += f"| 客户等级优惠（{TIER_DISPLAY.get(price.get('loyalty_tier'), '')} ×{price.get('loyalty_multiplier', 1.0):.2f}） | −{_money(loyalty_saving)} |\n"
+        if bulk_saving > 0.005:
+            rows += f"| 批量优惠（数量超过10套，{price.get('bulk_discount_rate', 0.0):.0%}） | −{_money(bulk_saving)} |\n"
+        if system_price - final > 0.005:
+            rows += f"| 额外商务折扣（{price.get('requested_discount', 0.0):.0%}） | −{_money(system_price - final)} |\n"
+        rows += f"| 总优惠率 | {price.get('total_discount_rate', 0.0):.1%} |\n"
+        rows += f"| **报价总额（USD，不含税）** | **{_money(final)}** |\n"
+        return "| 项目 | 金额 |\n|---|---:|\n" + rows
+    
+    def _prerequisites_block(self, prerequisites: List[str], items: List[Dict[str, Any]]) -> str:
         hard = [p for p in prerequisites if not p.startswith("建议")]
         soft = [p for p in prerequisites if p.startswith("建议")]
-        lines = "".join(f"- ⚠️ **{p}**\n" for p in hard)
-        if soft:
-            lines += "\n**建议项**:\n" + "".join(f"- {p}\n" for p in soft)
+        text = "以下条件来自安装规则库，不满足可能导致无法安装或存在安全隐患，请在安装前确认：\n\n"
+        text += "".join(f"{n}. **{p}**\n" for n, p in enumerate(hard, 1))
         required = [i for i in items if i.get("source") == "必买关联配件"]
-        added = ""
         if required:
-            added = "\n**已自动加入报价的必买配件**:\n" + "".join(
+            text += "\n已随单配置的必配件：\n\n" + "".join(
                 f"- {i['part_number']} {i.get('description', '')}：{i.get('reason', '')}\n" for i in required
             )
-        return (
-            "### ⚠️ 安装前置条件（请务必阅读）\n"
-            "以下条件来自安装规则库，不满足将导致无法安装或存在安全隐患：\n\n"
-            + lines + added
-        )
+        if soft:
+            text += "\n建议项：\n\n" + "".join(f"- {p}\n" for p in soft)
+        return text
     
-    def _price_summary_section(self, price: Dict[str, Any]) -> str:
-        if not price:
-            return "### 价格汇总\n价格信息暂不可用，请联系销售代表。\n"
-        tier = price.get("loyalty_tier", "new")
-        multiplier = price.get("loyalty_multiplier", 1.0)
-        rows = f"| 标准价合计 | {_money(price.get('original_price', 0.0))} |\n"
-        if price.get("bulk_discount_applied"):
-            rows += f"| 批量折扣 | -{price.get('bulk_discount_rate', 0.0):.0%}（数量超过10套） |\n"
-        else:
-            rows += "| 批量折扣 | 未达到批量条件（超过10套享10%） |\n"
-        if multiplier < 1.0:
-            rows += f"| 客户等级价 | {TIER_DISPLAY.get(tier, tier)} ×{multiplier:.2f} |\n"
-        if price.get("requested_discount") and price.get("final_price") == price.get("customer_expected_price"):
-            rows += f"| 额外折扣（权限内） | -{price['requested_discount']:.0%} |\n"
-        rows += f"| 总折扣率 | {price.get('total_discount_rate', 0.0):.1%} |\n"
-        rows += f"| **报价总额(USD)** | **{_money(price.get('final_price', 0.0))}** |\n"
-        return "### 价格汇总\n| 项目 | 金额 |\n|---|---|\n" + rows
+    def _terms_table(self, stock: Dict[str, Any]) -> str:
+        lead_time = stock.get("lead_time_days", 0)
+        stock_text = STOCK_DISPLAY.get(stock.get("status"), "以确认为准")
+        rows = [
+            ("库存与交期", f"{stock_text}；确认订单并收到预付款后 {lead_time} 个工作日内发货"),
+            ("运输方式", "标准物流，含运输保险，运费按实际报价"),
+            ("付款方式", "电汇（T/T）：下单预付30%，发货前付清余款"),
+            ("质量保证", "自发货之日起12个月，提供安装技术支持"),
+            ("价格说明", "以上价格为美元报价，不含关税、进口增值税及当地税费"),
+            ("报价有效期", "自报价日期起30天"),
+        ]
+        return "| 条款 | 内容 |\n|---|---|\n" + "".join(f"| {k} | {v} |\n" for k, v in rows)
     
     # ------------------------------------------------------------------ 追问话术（场景2）
     def generate_follow_up(self, missing_fields: List[str], params: VehicleParams) -> str:
@@ -287,81 +304,110 @@ class ProfessionalOutputGenerator:
         confidence = state.get("confidence_score", 0.0)
         results = state.get("knowledge_results") or []
         customer = state.get("customer_history") or {}
-        
-        # 改装情况
-        mod_lines = []
-        for r in results:
-            check = r.get("non_standard_check") or {}
-            keywords = check.get("detected_keywords") or []
-            if keywords:
-                mod_lines.append(f"- 询盘中检测到非标改装信息：{', '.join(keywords)}")
-            known = check.get("known_mod_info")
-            if known:
-                mod_lines.append(
-                    f"- 知识库记录：{known.get('notes', '')}（原厂发动机 {known.get('original_engine', '-')}，"
-                    f"常见换装 {', '.join(known.get('common_swaps', []))}）"
-                )
-            if r.get("engine_note"):
-                mod_lines.append(f"- {r['engine_note']}")
-        if params.engine:
-            mod_lines.insert(0, f"- 发动机：**{params.engine}**")
-        mod_lines = list(dict.fromkeys(mod_lines)) or ["- 未识别到具体改装描述，请技师与客户确认车辆改装清单"]
-        
-        # 系统查询结果
-        result_rows = "".join(
-            f"| {PART_TYPE_DISPLAY.get(r['part_type'], r['part_type'])} | "
-            f"{r['part_number'] or '无匹配记录'} | {r['confidence']:.0%} | {r.get('suggestion', '')} |\n"
-            for r in results
-        ) or f"| {params.part_type} | 无匹配记录 | {confidence:.0%} | 知识库无该车型记录 |\n"
-        
         part_types = state.get("part_types") or [params.part_type]
-        checklist = []
-        for part_type in part_types:
-            checklist.extend(TECH_CHECKLIST.get(part_type, DEFAULT_CHECKLIST))
-        checklist_text = "".join(f"{n}. {item}\n" for n, item in enumerate(dict.fromkeys(checklist), 1))
         part_names = "、".join(PART_TYPE_DISPLAY.get(p, p) for p in part_types)
         
-        return f"""# 🚗 {self.company_name}
-## 技师复核工单
+        # 改装情况与知识库记录
+        known_mod, keywords, notes = None, [], []
+        for r in results:
+            check = r.get("non_standard_check") or {}
+            keywords += [k for k in check.get("detected_keywords") or [] if k not in keywords]
+            known_mod = known_mod or check.get("known_mod_info")
+            if r.get("engine_note"):
+                notes.append(r["engine_note"])
+        mod_lines = []
+        if params.engine:
+            original_engine = f"（原厂 {known_mod['original_engine']}）" if known_mod else ""
+            mod_lines.append(f"发动机已换装为 **{params.engine}**{original_engine}")
+        if keywords:
+            mod_lines.append(f"询盘中识别到的改装关键词：{', '.join(keywords)}")
+        if known_mod:
+            mod_lines.append(
+                f"知识库记录：{known_mod.get('notes', '')}；该车型常见换装 {', '.join(known_mod.get('common_swaps', []))}"
+            )
+        mod_lines += notes
+        if not mod_lines:
+            mod_lines = ["未识别到具体改装描述，请与客户确认车辆改装清单"]
+        mod_text = "".join(f"{n}. {line}\n" for n, line in enumerate(mod_lines, 1))
+        
+        vehicle_rows = [
+            ("车型", f"{params.make.upper()} {params.model.upper().replace('_', ' ')}"),
+            ("年份", params.year if params.year != 2000 else "未提供"),
+            ("原厂发动机", known_mod.get("original_engine", "-") if known_mod else "未知"),
+            ("当前发动机", f"{params.engine}（非原厂换装）" if params.engine else "未提供"),
+            ("客户", f"{customer.get('name', '新客户')}（{customer.get('account_id') or '未建档'}）"),
+        ]
+        demand_rows = [
+            ("需求零件", part_names),
+            ("数量", f"{params.quantity} 套"),
+            ("客户原话", f"“{state.get('inquiry_text', '')}”"),
+        ]
+        result_rows = "".join(
+            f"| {PART_TYPE_DISPLAY.get(r['part_type'], r['part_type'])} | {r['part_number'] or '无兼容记录'} | "
+            f"{r['confidence']:.0%} | {'低于阈值，转人工复核' if r['confidence'] < 0.7 else '合格'} |\n"
+            for r in results
+        ) or f"| {part_names} | 无兼容记录 | {confidence:.0%} | 低于阈值，转人工复核 |\n"
+        
+        checklist = []
+        for part_type in part_types:
+            checklist += [c for c in TECH_CHECKLIST.get(part_type, DEFAULT_CHECKLIST) if c not in checklist]
+        check_rows = "".join(f"| {n} | {item} | ☐ 是　☐ 否 | |\n" for n, item in enumerate(checklist, 1))
+        
+        def table(rows):
+            return "| 项目 | 内容 |\n|---|---|\n" + "".join(f"| {k} | {v} |\n" for k, v in rows)
+        
+        return f"""{self._letterhead('技术部')}
+## 技术复核工单　TECHNICAL REVIEW
 
-**工单编号**: TR-{now.strftime('%Y%m%d%H%M')}  
-**创建时间**: {now.strftime('%Y年%m月%d日 %H:%M')}  
-**优先级**: 高（客户等待答复）  
-**指派给**: 资深技师组（王技师）
+| 工单编号 | 创建时间 | 优先级 | 处理时限 | 状态 |
+|---|---|---|---|---|
+| TR-{now.strftime('%Y%m%d-%H%M')} | {now.strftime('%Y-%m-%d %H:%M')} | 高 | 4小时内出结论 | 待技师复核 |
+
+> **复核原因**：知识库没有该改装车辆的兼容记录，匹配置信度 **{confidence:.0%}**，低于 70% 阈值。技师确认前，**不得向客户承诺"可直接安装"**。
+
+#### 一、车辆信息
+{table(vehicle_rows)}
+#### 二、改装情况
+{mod_text}
+#### 三、客户需求
+{table(demand_rows)}
+#### 四、系统判定依据
+| 零件类别 | 匹配结果 | 置信度 | 判定 |
+|---|---|---:|---|
+{result_rows}
+判定规则：知识库匹配置信度低于 70% 时，系统不做自动兼容性承诺，转资深技师复核。
+
+#### 五、复核检查项（技师填写）
+| 序号 | 检查项 | 结果 | 备注 |
+|---:|---|---|---|
+{check_rows}
+#### 六、复核结论（技师填写，四选一）
+- ☐ 可直接安装标准件
+- ☐ 需加装配件：{BLANK}
+- ☐ 需定制方案：{BLANK}
+- ☐ 不可安装，建议替代方案：{BLANK}
 
 ---
 
-> ⚠️ **系统未作出兼容性承诺**：知识库中没有该改装车辆的明确兼容记录，匹配置信度 **{confidence:.0%}**，低于 70% 阈值。技师确认前，**不得向客户承诺"可直接无损安装"**。
+**指派技师**：{self.tech_lead}（资深技师组）　**复核签字**：{BLANK}　**日期**：{BLANK}  
+**销售跟进**：{self.sales_rep}，收到复核结论后2小时内回复客户并报价
 
-### 车辆背景
-| 项目 | 信息 |
-|---|---|
-| 车辆 | {self._vehicle_text(params)} |
-| 年份 | {params.year if params.year != 2000 else '未提供'} |
-| 发动机 | {params.engine or '未提供'} |
-| 客户 | {customer.get('name', '新客户')} |
-
-### 改装情况
-{chr(10).join(mod_lines)}
-
-### 客户需求
-- **需求零件**: {part_names} × {params.quantity}
-- **客户原话**: "{state.get('inquiry_text', '')}"
-
-### 系统查询结果
-| 零件类别 | 匹配零件 | 置信度 | 系统建议 |
-|---|---|---|---|
-{result_rows}
-### 请技师确认
-{checklist_text}
-### 处理时限
-1. 技师接单：1小时内
-2. 复核结论（可装 / 需配件 / 需定制 / 不可装）：4小时内
-3. 销售根据结论回复客户并报价
-
-### 给客户的临时回复（可直接发送）
-> 您好，您的车辆做过发动机换装，属于非标改装。为避免装配问题，我们已安排资深技师复核，将在4小时内确认能否安装以及是否需要额外配件，届时给您正式报价。
+#### 附：给客户的临时回复
+> {self.tech_review_customer_reply(state)}
 """
+    
+    def tech_review_customer_reply(self, state: AgentState) -> str:
+        """技师复核期间销售可直接发给客户的回复"""
+        params = state["extracted_params"]
+        part_names = "、".join(
+            PART_TYPE_DISPLAY.get(p, p) for p in (state.get("part_types") or [params.part_type])
+        )
+        engine = f"已换装{params.engine}发动机，" if params.engine else ""
+        return (
+            f"您好，感谢您的询价。您的车辆{engine}属于非原厂改装，标准{part_names}不一定能直接安装。"
+            f"为避免装配问题，我们已安排资深技师复核，将在4小时内确认能否安装以及是否需要额外配件，届时为您提供正式报价。"
+            f"如方便，请提供发动机舱照片或改装清单，以便加快确认。—— {self.company_name} {self.sales_rep}"
+        )
     
     # ------------------------------------------------------------------ 销售经理审批单（场景3）
     def generate_human_approval(self, state: AgentState) -> str:

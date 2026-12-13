@@ -102,11 +102,18 @@ class ProfessionalOutputGenerator:
             n += 1
             sections.append(f"#### {self._cn_num(n)}、历史采购与上一单物流\n" + self._history_table(customer))
         
+        review = state.get("review_record") or {}
+        if review.get("type") == "technician":
+            n += 1
+            sections.append(f"#### {self._cn_num(n)}、技术确认\n" + self._tech_confirmation_table(review))
+        
         n += 1
         sections.append(f"#### {self._cn_num(n)}、报价明细\n" + self._line_items_table(items, price))
         
         n += 1
-        sections.append(f"#### {self._cn_num(n)}、价格汇总\n" + self._price_summary_table(items, price))
+        sections.append(f"#### {self._cn_num(n)}、价格汇总\n" + self._price_summary_table(items, price, review))
+        if review.get("type") == "manager":
+            sections.append(self._approval_note(review, price))
         
         if prerequisites:
             n += 1
@@ -200,7 +207,7 @@ class ProfessionalOutputGenerator:
             "|---:|---|---|---:|---:|---:|---:|\n" + rows
         )
     
-    def _price_summary_table(self, items: List[Dict[str, Any]], price: Dict[str, Any]) -> str:
+    def _price_summary_table(self, items: List[Dict[str, Any]], price: Dict[str, Any], review: Dict[str, Any] = None) -> str:
         billable = [i for i in items if i.get("priced") and not i.get("optional")]
         original = price.get("original_price", 0.0)
         loyalty_saving = sum(i["original_total"] * (1 - i["loyalty_multiplier"]) for i in billable)
@@ -217,10 +224,39 @@ class ProfessionalOutputGenerator:
         if bulk_saving > 0.005:
             rows += f"| 批量优惠（数量超过10套，{price.get('bulk_discount_rate', 0.0):.0%}） | −{_money(bulk_saving)} |\n"
         if system_price - final > 0.005:
-            rows += f"| 额外商务折扣（{price.get('requested_discount', 0.0):.0%}） | −{_money(system_price - final)} |\n"
+            extra_rate = 1 - final / system_price
+            label = "特别商务折扣" if (review or {}).get("type") == "manager" else "额外商务折扣"
+            suffix = "，已审批" if (review or {}).get("type") == "manager" else ""
+            rows += f"| {label}（{extra_rate:.1%}{suffix}） | −{_money(system_price - final)} |\n"
         rows += f"| 总优惠率 | {price.get('total_discount_rate', 0.0):.1%} |\n"
         rows += f"| **报价总额（USD，不含税）** | **{_money(final)}** |\n"
         return "| 项目 | 金额 |\n|---|---:|\n" + rows
+    
+    def _tech_confirmation_table(self, review: Dict[str, Any]) -> str:
+        rows = [
+            ("复核工单", review.get("doc_number") or "-"),
+            ("复核技师", f"{review.get('reviewer', '')}（资深技师组）"),
+            ("复核结论", f"**{review.get('conclusion_text', '')}**"),
+        ]
+        if review.get("notes"):
+            rows.append(("技师说明", review["notes"]))
+        return (
+            "| 项目 | 内容 |\n|---|---|\n" + "".join(f"| {k} | {v} |\n" for k, v in rows)
+            + "\n以下零件已由技师针对您的改装车辆确认。\n"
+        )
+    
+    def _approval_note(self, review: Dict[str, Any], price: Dict[str, Any]) -> str:
+        """价格汇总下方的审批说明（面向客户的措辞；经理备注属于内部信息，不写进报价单）"""
+        number = f"（审批单号 {review['doc_number']}）" if review.get("doc_number") else ""
+        decision = review.get("decision")
+        if decision == "approve":
+            text = f"经内部审批，同意您申请的额外 {review.get('requested_discount', 0.0):.0%} 商务折扣{number}。"
+        elif decision == "counter":
+            text = (f"经内部审批，可在批量价基础上再给予 {price.get('approved_extra_discount', 0.0):.1%} 特别商务折扣"
+                    f"{number}，这是本次订单可提供的最优价格。")
+        else:
+            text = f"您申请的额外折扣经评估暂无法提供，本报价按批量优惠价执行{number}。"
+        return f"> {text}\n"
     
     def _prerequisites_block(self, prerequisites: List[str], items: List[Dict[str, Any]]) -> str:
         hard = [p for p in prerequisites if not p.startswith("建议")]
@@ -394,6 +430,56 @@ class ProfessionalOutputGenerator:
 
 #### 附：给客户的临时回复
 > {self.tech_review_customer_reply(state)}
+"""
+    
+    def generate_review_notice(self, state: AgentState) -> str:
+        """技师结论为需定制/不可安装时，发给客户的复核结果通知"""
+        params = state["extracted_params"]
+        review = state.get("review_record") or {}
+        customer = state.get("customer_history") or {}
+        now = datetime.now()
+        part_names = "、".join(PART_TYPE_DISPLAY.get(p, p) for p in (state.get("part_types") or [params.part_type]))
+        custom = review.get("conclusion") == "custom"
+        rows = [
+            ("复核工单", review.get("doc_number") or "-"),
+            ("车辆", self._vehicle_text(params)),
+            ("需求零件", f"{part_names} × {params.quantity}"),
+            ("复核技师", f"{review.get('reviewer', '')}（资深技师组）"),
+            ("复核结论", f"**{review.get('conclusion_text', '')}**"),
+        ]
+        if custom:
+            next_steps = (
+                "1. 我们将根据技师意见设计定制方案并核算成本\n"
+                f"2. 销售代表{self.sales_rep}将在2个工作日内联系您，提供定制方案和报价\n"
+                "3. 如方便，请提供发动机舱照片和改装清单，以便加快方案设计\n"
+            )
+        else:
+            next_steps = (
+                "1. 标准件无法安装在您的车辆上，我们不建议购买，以免产生退换货\n"
+                f"2. 如需替代方案，请回复本通知或联系销售代表{self.sales_rep}\n"
+            )
+        return f"""{self._letterhead('技术部')}
+## 技术复核结果通知　REVIEW RESULT
+
+| 通知日期 | 客户 |
+|---|---|
+| {now.strftime('%Y-%m-%d')} | {customer.get('name', '新客户')} |
+
+尊敬的客户您好，感谢您的耐心等待。您询问的零件已由资深技师完成复核，结果如下：
+
+#### 一、复核结果
+| 项目 | 内容 |
+|---|---|
+""" + "".join(f"| {k} | {v} |\n" for k, v in rows) + f"""
+#### 二、技师说明
+{review.get('notes') or '（无）'}
+
+#### 三、后续安排
+{next_steps}
+---
+
+**{self.company_name}**　技术部 {review.get('reviewer', '')}　销售代表 {self.sales_rep}  
+📞 {self.company_phone} ｜ 📧 {self.company_email}
 """
     
     def tech_review_customer_reply(self, state: AgentState) -> str:

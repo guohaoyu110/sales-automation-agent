@@ -4,6 +4,7 @@
 """
 
 import html
+import re
 import streamlit as st
 from typing import List, Dict, Any
 from src.agent.state import RouteDecision
@@ -23,7 +24,9 @@ class ExecutionVisualizer:
             "confidence_check": "#FF8A65",      # 红色
             "inventory_check": "#AED581",       # 浅绿
             "discount_check": "#64B5F6",        # 天蓝
-            "final_output": "#7986CB"           # 靛蓝
+            "final_output": "#7986CB",          # 靛蓝
+            "manager_approval": "#8D6E63",      # 棕色（人工节点）
+            "technician_review": "#EC407A"      # 粉红（人工节点）
         }
         
         self.node_icons = {
@@ -34,7 +37,9 @@ class ExecutionVisualizer:
             "confidence_check": "📊",
             "inventory_check": "📦",
             "discount_check": "💰",
-            "final_output": "📝"
+            "final_output": "📝",
+            "manager_approval": "👔",
+            "technician_review": "🧑‍🔧"
         }
         
         self.node_names = {
@@ -45,7 +50,9 @@ class ExecutionVisualizer:
             "confidence_check": "置信度检查",
             "inventory_check": "库存检查",
             "discount_check": "折扣检查",
-            "final_output": "最终输出"
+            "final_output": "最终输出",
+            "manager_approval": "经理审批",
+            "technician_review": "技师复核"
         }
         
         self.route_colors = {
@@ -87,6 +94,36 @@ class ExecutionVisualizer:
         "final_output": ["生成最终输出"]
     }
 
+    # 人工节点的轨迹以固定前缀开头（见 human_review.py），优先识别，
+    # 避免 "转销售经理审批" / "转技师复核" 这类Agent节点的文字被误认成人工节点
+    HUMAN_NODE_PREFIXES = {
+        "【经理审批】": "manager_approval",
+        "【技师复核】": "technician_review",
+    }
+
+    FINAL_OUTPUT_LABELS = {
+        "normal_quote": "报价单",
+        "ask_followup": "追问话术",
+        "tech_review": "技师工单",
+        "human_approval": "审批单",
+    }
+
+    def _trace_node(self, trace: str):
+        """把一条执行轨迹映射到节点ID；不对应任何节点（如"收到客户询盘"）时返回None"""
+        for prefix, node_id in self.HUMAN_NODE_PREFIXES.items():
+            if trace.startswith(prefix):
+                return node_id
+        for node_id in self.NODE_ORDER:
+            if any(keyword in trace for keyword in self.NODE_TRACE_KEYWORDS[node_id]):
+                return node_id
+        return None
+
+    def _final_output_label(self, trace: str) -> str:
+        if "复核结果通知" in trace:
+            return "复核通知"
+        match = re.search(r"路由: (\w+)", trace)
+        return self.FINAL_OUTPUT_LABELS.get(match.group(1), "") if match else ""
+
     def create_node_flow_chart(self, execution_trace: List[str], current_node: str = None):
         """
         创建节点流转图表：只显示实际执行过的节点，箭头放在两个节点之间，
@@ -109,21 +146,25 @@ class ExecutionVisualizer:
         Returns:
             HTML字符串；没有任何已执行节点时返回None
         """
-        executed_nodes = [
-            node_id for node_id in self.NODE_ORDER
-            if node_id == current_node or self._is_node_executed(node_id, execution_trace)
-        ]
-        if not executed_nodes:
+        # 按执行轨迹的实际顺序画节点：人工节点出现在它真正发生的位置，
+        # 同一节点执行两次（如人工复核前后各生成一次最终输出）也会画两次
+        steps = [(node_id, trace) for trace in execution_trace
+                 if (node_id := self._trace_node(trace)) is not None]
+        if current_node and all(node_id != current_node for node_id, _ in steps):
+            steps.append((current_node, ""))
+        if not steps:
             return None
 
         parts = []
-        for i, node_id in enumerate(executed_nodes):
-            card = self._node_card_html(node_id, is_current=(node_id == current_node))
+        for i, (node_id, trace) in enumerate(steps):
+            sub_label = self._final_output_label(trace) if node_id == "final_output" else ""
+            card = self._node_card_html(node_id, is_current=(node_id == current_node and not trace),
+                                        sub_label=sub_label)
             if i == 0:
                 parts.append(f'<div style="display:flex;align-items:center;">{card}</div>')
             else:
                 # 箭头标签 = 上一个节点的执行结果，说明为什么走到当前节点
-                reason = self._find_node_trace(executed_nodes[i - 1], execution_trace) or ""
+                reason = steps[i - 1][1]
                 # 箭头和后面的节点放在同一个块里，换行时箭头不会单独留在行尾
                 parts.append(
                     f'<div style="display:flex;align-items:center;">'
@@ -137,14 +178,15 @@ class ExecutionVisualizer:
             + '</div>'
         )
 
-    def _node_card_html(self, node_id: str, is_current: bool = False) -> str:
-        """单个节点卡片"""
+    def _node_card_html(self, node_id: str, is_current: bool = False, sub_label: str = "") -> str:
+        """单个节点卡片；人工节点用虚线边框区分"""
+        human = node_id in self.HUMAN_NODE_PREFIXES.values()
         if is_current:
             border = "3px solid #FFD700"
             status = "执行中..."
         else:
-            border = "2px solid #4CAF50"
-            status = "✅ 完成"
+            border = "2px dashed #FFFFFF" if human else "2px solid #4CAF50"
+            status = "👤 人工完成" if human else (f"✅ {sub_label}" if sub_label else "✅ 完成")
         return (
             f'<div style="background-color:{self.node_colors[node_id]};color:white;'
             f'padding:8px 6px;border-radius:10px;text-align:center;border:{border};'
@@ -389,10 +431,13 @@ class ExecutionVisualizer:
             with col2:
                 # 折扣情况
                 price_calc = result.get("price_calculation") or {}
-                # 客户要求了额外折扣时，按客户要求的总折扣显示（这是触发审批的依据）
-                total_discount = price_calc.get(
-                    "requested_total_discount_rate", price_calc.get("total_discount_rate", 0.0)
-                )
+                # 待审批时显示客户要求的总折扣（触发审批的依据）；审批后显示实际成交折扣
+                if result.get("route_decision") == RouteDecision.HUMAN_APPROVAL:
+                    total_discount = price_calc.get(
+                        "requested_total_discount_rate", price_calc.get("total_discount_rate", 0.0)
+                    )
+                else:
+                    total_discount = price_calc.get("total_discount_rate", 0.0)
                 
                 # 创建折扣进度条
                 discount_percent = min(total_discount * 100, 100)

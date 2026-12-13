@@ -3,7 +3,7 @@
     "BP-FJ40-78": {
       "base_price": 289.99,
       "quantity_threshold": 5,
-      "percentage_discount": 0.10,
+      "percentage_discount": 0.1,
       "inventory_level": 25,
       "low_stock_threshold": 5,
       "lead_time_days": 7,
@@ -48,7 +48,7 @@
     "BRAKE-WRANGLER-YJ": {
       "base_price": 749.99,
       "quantity_threshold": 4,
-      "percentage_discount": 0.10,
+      "percentage_discount": 0.1,
       "inventory_level": 12,
       "low_stock_threshold": 3,
       "lead_time_days": 7,
@@ -80,12 +80,33 @@
       "low_stock_threshold": 3,
       "lead_time_days": 5,
       "description": "加长控制臂套件（4寸升高配套）"
+    },
+    "RAD-LS3-FJ60": {
+      "base_price": 649.99,
+      "inventory_level": 7,
+      "low_stock_threshold": 2,
+      "lead_time_days": 7,
+      "description": "全铝双排散热器（LS系列V8换装专用，FJ60原厂安装位）"
+    },
+    "HOSE-LS3-ADPT": {
+      "base_price": 89.99,
+      "inventory_level": 20,
+      "low_stock_threshold": 5,
+      "lead_time_days": 3,
+      "description": "LS发动机进出水转接水管套件"
+    },
+    "FAN-16-ELEC": {
+      "base_price": 229.99,
+      "inventory_level": 10,
+      "low_stock_threshold": 3,
+      "lead_time_days": 5,
+      "description": "16寸电子风扇及护罩套件"
     }
   },
   "loyalty_tiers": {
     "new": 1.0,
     "regular": 0.95,
-    "vip": 0.90
+    "vip": 0.9
   },
   "margin_redline": 0.15,
   "default_lead_time": 14

@@ -22,3 +22,8 @@ pandas==2.2.3
 httpx==0.25.0
 requests==2.31.0
 python-dotenv==1.0.0
+
+# PDF export of quotes and work orders (Chinese text uses the built-in STSong-Light CID font)
+reportlab==4.2.5
+# reportlab pulls in chardet; requests 2.31 only supports chardet < 6
+chardet==5.2.0

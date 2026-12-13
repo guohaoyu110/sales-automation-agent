@@ -320,8 +320,12 @@ else:
                 
                 # 总是显示基本结果
                 route = result["result"]["route_decision"]
+                review = result["result"].get("review_record") or {}
+                if review:
+                    who = "销售经理审批" if review.get("type") == "manager" else "技师复核"
+                    st.info(f"**人工节点**: 👤 {review.get('reviewer', '')}已完成{who}，Agent已继续处理并生成最终输出")
                 if route == RouteDecision.NORMAL_QUOTE:
-                    st.success(f"**路由决策**: ✅ 正常报价")
+                    st.success(f"**路由决策**: ✅ 正常报价{'（人工审批/复核后）' if review else ''}")
                 elif route == RouteDecision.ASK_FOLLOWUP:
                     st.warning(f"**路由决策**: ❓ 需要追问")
                 elif route == RouteDecision.TECH_REVIEW:

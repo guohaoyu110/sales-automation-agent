@@ -8,6 +8,12 @@ from typing import Dict, Any, Optional
 from src.agent.state import RouteDecision
 from src.agent.plain_text import markdown_to_plain_text
 from src.agent.professional_output import professional_output
+from src.agent import human_review
+try:
+    from src.agent.pdf_export import markdown_to_pdf
+    HAS_PDF = True
+except ImportError:  # reportlab 未安装时页面仍可用，只是不提供PDF下载
+    HAS_PDF = False
 import json
 from datetime import datetime
 import re
@@ -63,8 +69,15 @@ class BusinessOutputDisplay:
         final_output = result.get("final_output", "")
         
         if route_decision in self.output_templates:
-            # 获取样式配置
-            style = self.output_styles.get(route_decision, {})
+            # 获取样式配置；人工审批/复核完成后标题改为最终文档
+            style = dict(self.output_styles.get(route_decision, {}))
+            review = result.get("review_record") or {}
+            if review.get("type") == "manager":
+                style.update(title="📋 正式报价单", icon="✅", status_text=f"已由{review['reviewer']}审批：{review['decision_text']}")
+            elif review.get("type") == "technician" and route_decision == RouteDecision.NORMAL_QUOTE:
+                style.update(title="📋 正式报价单", icon="✅", status_text=f"已由{review['reviewer']}技术复核：{review['conclusion_text']}")
+            elif review.get("type") == "technician":
+                style.update(title="🔧 复核结果通知", icon="✅", color="#607D8B", status_text=f"已由{review['reviewer']}复核：{review['conclusion_text']}")
             
             # 创建标题卡片
             self._create_output_header(style, route_decision)
@@ -136,7 +149,15 @@ class BusinessOutputDisplay:
         stock = result.get("inventory_status") or {}
         items = result.get("line_items") or []
 
-        if result.get("is_repurchase"):
+        review = result.get("review_record") or {}
+        if review.get("type") == "manager":
+            st.success(f"✅ {review['reviewer']} 已审批：{review['decision_text']}。以下为审批后的正式报价单，可直接发给客户。")
+            if review.get("comment"):
+                st.caption(f"审批意见（内部）：{review['comment']}")
+        elif review.get("type") == "technician":
+            st.success(f"✅ {review['reviewer']} 已完成技术复核：{review['conclusion_text']}。"
+                       "Agent已按技师确认的零件完成库存、价格和折扣检查，生成正式报价单。")
+        elif result.get("is_repurchase"):
             st.success("⚡ 老客户复购：已按历史订单SKU和客户等级价生成快速报价")
         elif result.get("installation_prerequisites"):
             required = sum(1 for i in items if i.get("source") == "必买关联配件")
@@ -171,7 +192,15 @@ class BusinessOutputDisplay:
                     st.markdown(f"• **{field}**")
     
     def _create_tech_review_display(self, final_output: str, result: Dict[str, Any], style: Dict[str, Any]):
-        """创建技师工单展示"""
+        """创建技师工单展示；未复核时显示技师复核表单，复核后显示结果通知"""
+        review = result.get("review_record") or {}
+        if review.get("type") == "technician":
+            st.subheader("🔧 技术复核结果")
+            st.info(f"✅ {review['reviewer']} 已完成复核：**{review['conclusion_text']}**。"
+                    "标准件不适用，已生成给客户的复核结果通知。")
+            st.markdown(final_output)
+            return
+
         st.subheader("🔧 技师复核请求")
         confidence = result.get("confidence_score", 0.0)
         st.warning(f"🔧 匹配置信度 {confidence:.0%}，低于70%阈值：系统不提供自动兼容性承诺，已生成技师复核工单")
@@ -183,6 +212,55 @@ class BusinessOutputDisplay:
             col2.metric("🚗 车辆", f"{params.make.upper()} {params.model.upper()}")
 
         st.markdown(final_output)
+        self._technician_form(result)
+
+    def _technician_form(self, result: Dict[str, Any]):
+        """技师复核表单：提交后Agent继续执行库存/价格/折扣节点并生成最终输出"""
+        st.markdown("---")
+        st.subheader("🧑‍🔧 技师复核（人工节点）")
+        st.caption("技师确认可安装后，Agent会按选定零件继续执行库存、价格、折扣检查，并生成正式报价单。")
+
+        parts = human_review.candidate_parts()
+        part_numbers = [p["part_number"] for p in parts]
+        labels = {p["part_number"]: f"{p['part_number']} · {p['description']} · ${p['base_price']:,.2f}" for p in parts}
+        default_main, default_acc, default_notes = human_review.suggest_tech_defaults(result)
+
+        # 选项直接用显示文字，再映射回代码（不用 format_func，便于自动化测试读取控件状态）
+        conclusion_by_label = {text: key for key, text in human_review.TECH_CONCLUSIONS.items()}
+        part_by_label = {label: pn for pn, label in labels.items()}
+        part_labels = [labels[pn] for pn in part_numbers]
+
+        with st.form("technician_review_form"):
+            technician = st.text_input("复核技师", value="王技师")
+            conclusion_label = st.radio("复核结论", list(conclusion_by_label), index=1, horizontal=True)
+            main_label = st.selectbox(
+                "确认可用的主零件（结论为可安装时必填）", part_labels,
+                index=part_numbers.index(default_main) if default_main in part_numbers else 0,
+            )
+            accessory_labels = st.multiselect(
+                "需加装的配件（结论为“需加装配件”时生效）", part_labels,
+                default=[labels[a] for a in default_acc if a in labels],
+            )
+            notes = st.text_area("技师说明（会写入报价单或复核通知，客户可见）", value=default_notes, height=90)
+            submitted = st.form_submit_button("✅ 提交复核结论，继续处理", type="primary")
+
+        if submitted:
+            conclusion = conclusion_by_label[conclusion_label]
+            main_part = part_by_label[main_label]
+            accessories = [part_by_label[label] for label in accessory_labels]
+            new_state = human_review.apply_tech_review(
+                result, conclusion, technician,
+                main_part if conclusion in human_review.QUOTABLE_CONCLUSIONS else None,
+                accessories, notes,
+            )
+            self._commit_review(new_state)
+
+    def _commit_review(self, new_state: Dict[str, Any]):
+        """把人工审批/复核后的新状态写回当前结果并刷新页面"""
+        current = st.session_state.get("current_result")
+        if current and "result" in current:
+            current["result"] = new_state
+        st.rerun()
 
     def _create_approval_display(self, final_output: str, result: Dict[str, Any], style: Dict[str, Any]):
         """创建审批工单展示（requirements 3.3：明确提示并展示建议价与期望价差额）"""
@@ -204,6 +282,33 @@ class BusinessOutputDisplay:
             col3.metric("毛利红线", f"{redline:.0%}")
 
         st.markdown(final_output)
+        self._manager_form(result)
+
+    def _manager_form(self, result: Dict[str, Any]):
+        """销售经理审批表单：提交后Agent按批准的成交价生成正式报价单"""
+        st.markdown("---")
+        st.subheader("👔 销售经理审批（人工节点）")
+        st.caption("提交审批结论后，Agent会按选定的成交价生成正式报价单。")
+
+        options = human_review.manager_price_options(result)
+        original = (result.get("price_calculation") or {}).get("original_price", 0.0)
+
+        def label(key):
+            price = options[key]
+            rate = (1 - price / original) if original else 0.0
+            return f"{human_review.MANAGER_DECISIONS[key]}：${price:,.2f}（总折扣 {rate:.1%}）"
+
+        decision_by_label = {label(key): key for key in human_review.MANAGER_DECISIONS}
+
+        with st.form("manager_approval_form"):
+            approver = st.text_input("审批人", value="李经理")
+            decision = decision_by_label[st.radio("审批结论", list(decision_by_label), index=1)]
+            comment = st.text_area("审批意见（内部备注，不写入报价单）", placeholder="例如：战略客户，首单可让利；后续订单按标准批量价", height=80)
+            submitted = st.form_submit_button("✅ 提交审批，生成正式报价", type="primary")
+
+        if submitted:
+            new_state = human_review.apply_manager_decision(result, decision, approver, comment)
+            self._commit_review(new_state)
 
     def _format_quote_for_display(self, content: str) -> str:
         """格式化报价单用于显示"""
@@ -285,15 +390,19 @@ class BusinessOutputDisplay:
         st.subheader("📋 一键复制")
         st.caption("鼠标移到文本框上，点击右上角的复制图标即可复制全部内容。")
 
+        review = result.get("review_record") or {}
+        if route_decision == RouteDecision.TECH_REVIEW and review.get("type") == "technician":
+            doc_name, file_key = "复核结果通知", "review_notice"
+        show_reply = route_decision == RouteDecision.TECH_REVIEW and not review
         tab_names = [f"{doc_name}（纯文本，可直接粘贴到邮件/微信）"]
-        if route_decision == RouteDecision.TECH_REVIEW:
+        if show_reply:
             tab_names.append("给客户的临时回复")
         tab_names.append("Markdown原文")
         tabs = st.tabs(tab_names)
 
         with tabs[0]:
             st.code(plain, language=None)
-        if route_decision == RouteDecision.TECH_REVIEW:
+        if show_reply:
             with tabs[1]:
                 st.code(professional_output.tech_review_customer_reply(result), language=None)
         with tabs[-1]:
@@ -309,18 +418,28 @@ class BusinessOutputDisplay:
             "confidence_score": result.get("confidence_score", 0.0),
             "price_calculation": result.get("price_calculation"),
             "line_items": result.get("line_items"),
+            "review_record": result.get("review_record"),
             "output_markdown": final_output,
         }
         json_data = json.dumps(
             export_data, ensure_ascii=False, indent=2,
             default=lambda o: o.model_dump() if hasattr(o, "model_dump") else str(o),
         )
-        col1, col2, col3 = st.columns(3)
-        col1.download_button("⬇️ 下载纯文本 .txt", plain, f"{file_key}_{stamp}.txt", "text/plain",
+        col_pdf, col1, col2, col3 = st.columns(4)
+        if HAS_PDF:
+            try:
+                pdf_bytes = markdown_to_pdf(final_output, title=doc_name, footer=professional_output.company_name)
+                col_pdf.download_button("📄 下载 PDF", pdf_bytes, f"{file_key}_{stamp}.pdf", "application/pdf",
+                                        use_container_width=True, type="primary", key=f"dl_pdf_{file_key}")
+            except Exception as e:  # PDF排版失败不影响其他导出
+                col_pdf.caption(f"PDF生成失败：{e}")
+        else:
+            col_pdf.caption("安装 reportlab 后可导出PDF")
+        col1.download_button("⬇️ 纯文本 .txt", plain, f"{file_key}_{stamp}.txt", "text/plain",
                              use_container_width=True, key=f"dl_txt_{file_key}")
-        col2.download_button("⬇️ 下载 Markdown .md", final_output, f"{file_key}_{stamp}.md", "text/markdown",
+        col2.download_button("⬇️ Markdown .md", final_output, f"{file_key}_{stamp}.md", "text/markdown",
                              use_container_width=True, key=f"dl_md_{file_key}")
-        col3.download_button("⬇️ 下载 JSON", json_data, f"{file_key}_{stamp}.json", "application/json",
+        col3.download_button("⬇️ JSON", json_data, f"{file_key}_{stamp}.json", "application/json",
                              use_container_width=True, key=f"dl_json_{file_key}")
 
     def _display_business_details(self, result: Dict[str, Any]):

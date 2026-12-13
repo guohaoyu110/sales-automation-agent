@@ -106,6 +106,7 @@ class AgentState(TypedDict):
     line_items: List[Dict[str, Any]]     # 报价行项目（含推荐配件），库存检查后带价格
     inventory_status: Dict[str, Any]     # 库存汇总
     price_calculation: Dict[str, Any]    # 价格汇总（原价、系统建议价、客户期望价、折扣率）
+    review_record: Optional[Dict[str, Any]]  # 人工审批/技师复核的结论（转人工后由人填写）
 
 
 # 路由决策常量
@@ -156,7 +157,8 @@ def create_initial_state(inquiry_text: str) -> AgentState:
         "installation_prerequisites": [],
         "line_items": [],
         "inventory_status": {},
-        "price_calculation": {}
+        "price_calculation": {},
+        "review_record": None
     }
 
 
